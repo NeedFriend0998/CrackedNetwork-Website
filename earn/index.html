@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Earn Coins</title>
+<style>
+  :root{--bg:#10131a;--card:#1a1f2b;--text:#e8eaf0;--muted:#9aa1b2;--accent:#5b8cff;--ok:#5ad17a;--bad:#ff6b6b;--seg:#2a3142}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,sans-serif;padding:16px}
+  .card{max-width:460px;margin:0 auto;background:var(--card);border-radius:12px;padding:24px}
+  h1{font-size:1.25rem;margin:0 0 4px}
+  p.sub{margin:0 0 20px;color:var(--muted);font-size:.92rem;line-height:1.45}
+  label{display:block;font-size:.85rem;color:var(--muted);margin-bottom:6px}
+  input{width:100%;padding:12px;border-radius:8px;border:1px solid var(--seg);background:#12161f;color:var(--text);font-size:1rem}
+  input:focus{outline:2px solid var(--accent);border-color:transparent}
+  button,a.btn{display:block;width:100%;margin-top:14px;padding:13px;border:0;border-radius:8px;background:var(--accent);
+    color:#fff;font-size:1rem;font-weight:600;cursor:pointer;text-align:center;text-decoration:none}
+  button:disabled{opacity:.5;cursor:not-allowed}
+  .bar{display:flex;gap:6px;margin-top:22px}
+  .seg{flex:1;height:12px;border-radius:6px;background:var(--seg);transition:background .3s}
+  .seg.on{background:var(--ok)}
+  .count{margin-top:8px;font-size:.9rem;color:var(--muted);display:flex;justify-content:space-between}
+  #msg{margin-top:14px;font-size:.9rem;line-height:1.45;min-height:1.2em}
+  #msg.err{color:var(--bad)} #msg.ok{color:var(--ok)}
+  #open{display:none;background:var(--ok);color:#0b1a10}
+  .note{margin-top:16px;font-size:.8rem;color:var(--muted);line-height:1.45}
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>Earn free coins</h1>
+  <p class="sub">Complete a short Linkvertise link and receive coins on every server. You can do this twice per day.</p>
+
+  <label for="u">Minecraft username</label>
+  <input id="u" maxlength="16" autocomplete="off" spellcheck="false" placeholder="Your in-game name">
+  <button id="go">Get Started</button>
+  <a id="open" class="btn" target="_blank" rel="noopener">Open your link</a>
+
+  <div class="bar" id="bar" aria-label="Progress"></div>
+  <div class="count"><span id="cnt">0/2</span><span id="reset"></span></div>
+  <div id="msg"></div>
+
+  <p class="note">You need to have joined the server at least once. After finishing the link, your coins arrive in-game within about a minute (or when you next log in).</p>
+</div>
+
+<script>
+(function () {
+  var MESSAGES = {
+    BAD_NAME: 'Enter a valid Minecraft username (3-16 letters, numbers or underscore).',
+    UNKNOWN_PLAYER: 'We have not seen this username on the server yet. Join the server once, then try again.',
+    LIMIT_PLAYER: 'You have reached today\'s limit. Come back tomorrow!',
+    LIMIT_IP: 'The daily limit for your connection has been reached. Come back tomorrow!',
+    RATE_LIMIT: 'Too many attempts. Please wait a minute.',
+    NETWORK: 'Could not reach the server. Please try again.',
+    BACKEND_DOWN: 'The reward service is temporarily offline. Please try again later.'
+  };
+  var $ = function (id) { return document.getElementById(id); };
+  var max = 2, used = 0, poll = null, pollUntil = 0;
+
+  function store(k, v) { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) { return null; } }
+  function msg(text, cls) { var m = $('msg'); m.textContent = text || ''; m.className = cls || ''; }
+  function draw() {
+    var bar = $('bar'); bar.innerHTML = '';
+    for (var i = 0; i < max; i++) {
+      var s = document.createElement('div');
+      s.className = 'seg' + (i < used ? ' on' : '');
+      bar.appendChild(s);
+    }
+    $('cnt').textContent = used + '/' + max;
+    $('go').disabled = used >= max;
+    if (used >= max) { $('open').style.display = 'none'; }
+  }
+  function nameOk(n) { return /^[A-Za-z0-9_]{3,16}$/.test(n); }
+
+  function status(cb) {
+    var n = $('u').value.trim();
+    if (!nameOk(n)) { used = 0; draw(); return; }
+    fetch('/earn-api/status?username=' + encodeURIComponent(n)).then(function (r) { return r.json(); }).then(function (d) {
+      if (d && d.ok) {
+        var was = used; used = d.used; max = d.max; draw();
+        $('reset').textContent = 'Resets at midnight (' + d.timezone + ')';
+        if (cb) cb(was, used);
+      }
+    }).catch(function () {});
+  }
+
+  function startPolling() {
+    stopPolling();
+    pollUntil = Date.now() + 16 * 60000;
+    poll = setInterval(function () {
+      if (Date.now() > pollUntil) return stopPolling();
+      status(function (was, now) {
+        if (now > was) {
+          stopPolling();
+          $('open').style.display = 'none';
+          msg(now >= max ? 'Done! Reward received. That was your last one for today.' : 'Reward received! You can do one more.', 'ok');
+        }
+      });
+    }, 5000);
+  }
+  function stopPolling() { if (poll) { clearInterval(poll); poll = null; } }
+
+  $('go').addEventListener('click', function () {
+    var n = $('u').value.trim();
+    msg('');
+    if (!nameOk(n)) { msg(MESSAGES.BAD_NAME, 'err'); return; }
+    store('earn_user', n);
+    $('go').disabled = true;
+    fetch('/earn-api/start', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: n })
+    }).then(function (r) { return r.json(); }).then(function (d) {
+      $('go').disabled = false;
+      if (!d.ok) { msg(MESSAGES[d.error] || 'Something went wrong.', 'err'); status(); return; }
+      used = d.used; max = d.max; draw();
+      var a = $('open'); a.href = d.url; a.style.display = 'block';
+      msg('Open the link, complete all steps, and you will be sent back automatically. The link is valid for ' + d.expiresMinutes + ' minutes.', '');
+      startPolling();
+    }).catch(function () { $('go').disabled = false; msg(MESSAGES.NETWORK, 'err'); });
+  });
+
+  $('u').addEventListener('change', function () { $('open').style.display = 'none'; status(); });
+  $('u').addEventListener('keydown', function (e) { if (e.key === 'Enter') $('go').click(); });
+
+  var saved = store('earn_user');
+  if (saved) $('u').value = saved;
+  draw(); status();
+})();
+</script>
+</body>
+</html>
